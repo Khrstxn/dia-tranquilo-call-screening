@@ -37,6 +37,9 @@ class DiaTranquiloCallScreeningService : CallScreeningService() {
         const val KEY_ULTIMOS_BLOQUEIOS =
             "ultimosBloqueiosJson"
 
+        const val KEY_NUMEROS_BLOQUEADOS = "numerosBloqueados"
+        const val KEY_PREFIXOS_BLOQUEADOS = "prefixosBloqueados"
+
         private const val MAX_ULTIMOS_BLOQUEIOS = 3
 
         /*
@@ -69,6 +72,7 @@ class DiaTranquiloCallScreeningService : CallScreeningService() {
             return
         }
 
+        var respostaTentada = false
         try {
             val prefs = getSharedPreferences(
                 PREFS_NAME,
@@ -122,8 +126,34 @@ class DiaTranquiloCallScreeningService : CallScreeningService() {
                     terminoMinutos = terminoMinutos,
                 )
 
-            val estaNosContatos =
-                numeroEstaNosContatos(callDetails)
+            val estadoContato = numeroEstaNosContatos(callDetails)
+            // Preserva o comportamento original da regra de desconhecidos.
+            val estaNosContatos = estadoContato == true
+
+            // Uma falha nas novas listas nao deve desativar as regras antigas.
+            val (numeroNaLista, prefixoBloqueado) = try {
+                val numeroRecebido = NumeroUtils.normalizar(
+                    callDetails.handle
+                        ?.takeIf { it.scheme == "tel" }
+                        ?.schemeSpecificPart.orEmpty(),
+                )
+                val lista = prefs.getStringSet(
+                    KEY_NUMEROS_BLOQUEADOS, emptySet(),
+                ).orEmpty()
+                val prefixos = prefs.getStringSet(
+                    KEY_PREFIXOS_BLOQUEADOS, emptySet(),
+                ).orEmpty()
+                // As listas serao gravadas em formato canonico pelo plugin.
+                val numeroBloqueado = numeroRecebido.isNotEmpty() &&
+                    numeroRecebido in lista
+                val prefixoEncontrado = numeroRecebido.isNotEmpty() &&
+                    estadoContato == false &&
+                    prefixos.any { it.isNotEmpty() && numeroRecebido.startsWith(it) }
+                numeroBloqueado to prefixoEncontrado
+            } catch (exception: Exception) {
+                Log.w(TAG, "Falha na leitura das regras personalizadas.")
+                false to false
+            }
 
             val statusVerificacao =
                 obterStatusVerificacao(callDetails)
@@ -142,12 +172,12 @@ class DiaTranquiloCallScreeningService : CallScreeningService() {
             )
 
             /*
-             * REGRA DE BLOQUEIO ORIGINAL.
+             * REGRAS DE BLOQUEIO ORIGINAIS E PERSONALIZADAS.
              *
              * O histórico NÃO participa desta decisão.
              */
             val deveBloquear =
-                dentroDoHorarioBloqueado ||
+                numeroNaLista || prefixoBloqueado || dentroDoHorarioBloqueado ||
                     (
                         bloqueioDesconhecidosAtivo &&
                             !estaNosContatos
@@ -168,6 +198,7 @@ class DiaTranquiloCallScreeningService : CallScreeningService() {
              * O histórico nunca deve atrasar ou alterar
              * a decisão principal do CallScreeningService.
              */
+            respostaTentada = true
             responderChamada(
                 callDetails = callDetails,
                 bloquear = deveBloquear,
@@ -178,8 +209,10 @@ class DiaTranquiloCallScreeningService : CallScreeningService() {
              * entram no histórico.
              */
             if (deveBloquear) {
-                val motivo =
-                    determinarMotivoBloqueio(
+                val motivo = when {
+                    numeroNaLista -> "LISTA"
+                    prefixoBloqueado -> "PREFIXO"
+                    else -> determinarMotivoBloqueio(
                         dentroDoHorarioBloqueado =
                             dentroDoHorarioBloqueado,
                         bloqueioSpamAtivo =
@@ -191,6 +224,7 @@ class DiaTranquiloCallScreeningService : CallScreeningService() {
                         estaNosContatos =
                             estaNosContatos,
                     )
+                }
 
                 registrarBloqueio(
                     callDetails = callDetails,
@@ -201,7 +235,6 @@ class DiaTranquiloCallScreeningService : CallScreeningService() {
             Log.e(
                 TAG,
                 "Erro durante onScreenCall",
-                exception,
             )
 
             /*
@@ -210,10 +243,13 @@ class DiaTranquiloCallScreeningService : CallScreeningService() {
              * permitimos a chamada em vez de bloquear
              * indevidamente.
              */
-            responderChamada(
-                callDetails = callDetails,
-                bloquear = false,
-            )
+            if (!respostaTentada) {
+                try {
+                    responderChamada(callDetails, false)
+                } catch (responseError: Exception) {
+                    Log.e(TAG, "Falha ao responder a chamada.")
+                }
+            }
         }
     }
 
@@ -242,7 +278,7 @@ class DiaTranquiloCallScreeningService : CallScreeningService() {
 
     private fun numeroEstaNosContatos(
         callDetails: Call.Details,
-    ): Boolean {
+    ): Boolean? {
         val permissaoContatos =
             checkSelfPermission(
                 Manifest.permission.READ_CONTACTS,
@@ -254,7 +290,7 @@ class DiaTranquiloCallScreeningService : CallScreeningService() {
         )
 
         if (!permissaoContatos) {
-            return false
+            return null
         }
 
         val handle = callDetails.handle
@@ -264,7 +300,7 @@ class DiaTranquiloCallScreeningService : CallScreeningService() {
                 TAG,
                 "Chamada sem handle.",
             )
-            return false
+            return null
         }
 
         if (handle.scheme != "tel") {
@@ -272,7 +308,7 @@ class DiaTranquiloCallScreeningService : CallScreeningService() {
                 TAG,
                 "Handle nao e tel: ${handle.scheme}",
             )
-            return false
+            return null
         }
 
         val numero =
@@ -285,13 +321,8 @@ class DiaTranquiloCallScreeningService : CallScreeningService() {
                 TAG,
                 "Numero ausente ou vazio.",
             )
-            return false
+            return null
         }
-
-        Log.d(
-            TAG,
-            "Consultando contatos para numero=$numero",
-        )
 
         val lookupUri =
             Uri.withAppendedPath(
@@ -310,7 +341,7 @@ class DiaTranquiloCallScreeningService : CallScreeningService() {
                 null,
             )?.use { cursor ->
                 cursor.moveToFirst()
-            } ?: false
+            }
 
         Log.d(
             TAG,
@@ -481,8 +512,7 @@ class DiaTranquiloCallScreeningService : CallScreeningService() {
                     Log.w(
                         TAG,
                         "Historico anterior invalido; iniciando novo historico.",
-                        exception,
-                    )
+                            )
 
                     registros.clear()
                 }
@@ -544,14 +574,12 @@ class DiaTranquiloCallScreeningService : CallScreeningService() {
             Log.d(
                 TAG,
                 "Bloqueio registrado no historico. " +
-                    "numero=$numero, " +
                     "motivo=$motivo",
             )
         } catch (exception: Exception) {
             Log.e(
                 TAG,
                 "Erro ao registrar historico de bloqueio.",
-                exception,
             )
         }
     }
@@ -586,7 +614,6 @@ class DiaTranquiloCallScreeningService : CallScreeningService() {
             Log.w(
                 TAG,
                 "Nao foi possivel obter numero para historico.",
-                exception,
             )
 
             "Numero indisponivel"
