@@ -132,11 +132,10 @@ class DiaTranquiloCallScreeningService : CallScreeningService() {
 
             // Uma falha nas novas listas nao deve desativar as regras antigas.
             val (numeroNaLista, prefixoBloqueado) = try {
-                val numeroRecebido = NumeroUtils.normalizar(
-                    callDetails.handle
-                        ?.takeIf { it.scheme == "tel" }
-                        ?.schemeSpecificPart.orEmpty(),
-                )
+                val numeroOriginal = callDetails.handle
+                    ?.takeIf { it.scheme == "tel" }
+                    ?.schemeSpecificPart.orEmpty()
+                val numeroRecebido = NumeroUtils.normalizar(numeroOriginal)
                 val lista = prefs.getStringSet(
                     KEY_NUMEROS_BLOQUEADOS, emptySet(),
                 ).orEmpty()
@@ -148,7 +147,9 @@ class DiaTranquiloCallScreeningService : CallScreeningService() {
                     numeroRecebido in lista
                 val prefixoEncontrado = numeroRecebido.isNotEmpty() &&
                     estadoContato == false &&
-                    prefixos.any { it.isNotEmpty() && numeroRecebido.startsWith(it) }
+                    prefixos.any { prefixo ->
+                        NumeroUtils.correspondeAoPrefixo(numeroOriginal, prefixo)
+                    }
                 numeroBloqueado to prefixoEncontrado
             } catch (exception: Exception) {
                 Log.w(TAG, "Falha na leitura das regras personalizadas.")
