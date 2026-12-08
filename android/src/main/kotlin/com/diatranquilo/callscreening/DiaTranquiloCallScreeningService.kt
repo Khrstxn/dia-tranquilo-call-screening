@@ -85,11 +85,7 @@ class DiaTranquiloCallScreeningService : CallScreeningService() {
                     false,
                 )
 
-            val bloqueioSpamAtivo =
-                prefs.getBoolean(
-                    KEY_BLOQUEIO_SPAM_ATIVO,
-                    false,
-                )
+            val bloqueioSpamAtivo = false
 
             val bloqueioHorarioAtivo =
                 prefs.getBoolean(
