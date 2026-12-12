@@ -125,9 +125,94 @@ class DiaTranquiloCallScreeningPlugin :
                 obterUltimosBloqueios(result)
             }
 
+            "obterNumerosBloqueados" -> {
+                gerenciarLista(call, result, DiaTranquiloCallScreeningService.KEY_NUMEROS_BLOQUEADOS, null)
+            }
+
+            "adicionarNumeroBloqueado" -> {
+                gerenciarLista(call, result, DiaTranquiloCallScreeningService.KEY_NUMEROS_BLOQUEADOS, true)
+            }
+
+            "removerNumeroBloqueado" -> {
+                gerenciarLista(call, result, DiaTranquiloCallScreeningService.KEY_NUMEROS_BLOQUEADOS, false)
+            }
+
+            "obterPrefixosBloqueados" -> {
+                gerenciarLista(call, result, DiaTranquiloCallScreeningService.KEY_PREFIXOS_BLOQUEADOS, null)
+            }
+
+            "adicionarPrefixoBloqueado" -> {
+                gerenciarLista(call, result, DiaTranquiloCallScreeningService.KEY_PREFIXOS_BLOQUEADOS, true)
+            }
+
+            "removerPrefixoBloqueado" -> {
+                gerenciarLista(call, result, DiaTranquiloCallScreeningService.KEY_PREFIXOS_BLOQUEADOS, false)
+            }
+
             else -> {
                 result.notImplemented()
             }
+        }
+    }
+
+    // null = consultar; true = adicionar; false = remover.
+    // As listas usam as mesmas chaves e o mesmo formato do Service.
+    private fun gerenciarLista(
+        call: MethodCall,
+        result: MethodChannel.Result,
+        chave: String,
+        adicionar: Boolean?,
+    ) {
+        val context = applicationContext
+        if (context == null) {
+            result.error("NO_CONTEXT", "O contexto Android não está disponível.", null)
+            return
+        }
+
+        try {
+            val prefs = context.getSharedPreferences(
+                DiaTranquiloCallScreeningService.PREFS_NAME,
+                Context.MODE_PRIVATE,
+            )
+            // Nunca modificar diretamente o conjunto retornado pelo Android.
+            val lista = prefs.getStringSet(chave, emptySet()).orEmpty().toMutableSet()
+
+            if (adicionar == null) {
+                result.success(lista.sorted())
+                return
+            }
+
+            val bruto = (call.arguments as? Map<*, *>)?.get("valor") as? String
+            if (bruto.isNullOrBlank()) {
+                result.success(false)
+                return
+            }
+
+            val ehPrefixo = chave == DiaTranquiloCallScreeningService.KEY_PREFIXOS_BLOQUEADOS
+            // Permite remover um registro existente mesmo se a validação mudar.
+            val valor = if (!adicionar && bruto in lista) {
+                bruto
+            } else if (ehPrefixo) {
+                NumeroUtils.normalizarPrefixo(bruto)
+            } else {
+                NumeroUtils.normalizar(bruto)
+            }
+
+            if (valor.isEmpty() ||
+                (adicionar && !ehPrefixo && !NumeroUtils.validarCadastro(bruto))
+            ) {
+                result.success(false)
+                return
+            }
+
+            // Operações idempotentes: duplicatas não geram novos registros.
+            if (adicionar) lista.add(valor) else lista.remove(valor)
+
+            val salvo = prefs.edit().putStringSet(chave, lista).commit()
+            result.success(salvo)
+        } catch (exception: Exception) {
+            // Não expor números telefônicos nem dados internos no erro.
+            result.error("BLOCK_LIST_ERROR", "Não foi possível acessar a lista de bloqueio.", null)
         }
     }
 
